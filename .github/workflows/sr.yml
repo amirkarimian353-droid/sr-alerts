@@ -1,0 +1,35 @@
+name: SR alerts
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+    inputs:
+      report:
+        description: 'report symbol (XAU) or all. leave empty for normal run'
+        required: false
+        default: ''
+permissions:
+  contents: write
+concurrency:
+  group: sr-alerts
+  cancel-in-progress: false
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Run
+        run: node sr.mjs
+        env:
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          TG_CHAT: ${{ secrets.TG_CHAT }}
+          REPORT: ${{ github.event.inputs.report }}
+      - name: Save state
+        run: |
+          git config user.name "sr-bot"
+          git config user.email "sr-bot@users.noreply.github.com"
+          git add state.json || true
+          git diff --cached --quiet || (git commit -m "state" && git push)
