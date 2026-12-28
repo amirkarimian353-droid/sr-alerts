@@ -27,14 +27,14 @@ export const CONFIG = {
   timeframes: ['15m', '1h', '4h', '1d', '1w'],
   pivot: { '15m': 5, '1h': 5, '4h': 4, '1d': 4, '1w': 3 },          // تعداد کندل چپ و راست برای تایید پیوت
   lookback: { '15m': 700, '1h': 700, '4h': 500, '1d': 500, '1w': 300 },
-  minTouches: { '15m': 3, '1h': 3, '4h': 2, '1d': 2, '1w': 2 },     // حداقل برخورد برای ناحیه
+  minTouches: { '15m': 4, '1h': 3, '4h': 2, '1d': 2, '1w': 2 },     // حداقل برخورد برای ناحیه
   tolAtr: 0.5,        // پیوت‌هایی که تا این فاصله (برحسب ATR) از هم باشند یک ناحیه می‌شوند
   nearAtr: 0.3,       // فاصله‌ی «نزدیک شدن»
   breakAtr: 0.1,      // حاشیه‌ی تایید شکست
   minWidthAtr: 0.15,  // حداقل پهنای ناحیه
   cooldownHours: { '15m': 3, '1h': 8, '4h': 24, '1d': 72, '1w': 336 },
   maxEventsPerSymbol: 6,
-  maxMessages:22,
+  maxMessages: 30,
   staleHours: 2,      // اگر آخرین کندل ۱۵ دقیقه‌ای قدیمی‌تر از این باشد (بازار بسته)، اعلامی نمی‌دهیم
 };
 
@@ -126,17 +126,17 @@ export function detect(ctx, cfg = CONFIG) {
     const Z = ctx.zonesByTf[tf]; if (!Z) continue;
     for (const z of Z.zones) {
       const near = cfg.nearAtr * Z.atr, buf = cfg.breakAtr * Z.atr;
+      const L = ctx.lastTF[tf];
+      if (L) {   // شکست، برخورد و نزدیک شدن همان ناحیه را کنار می‌زند
+        if (L.pc <= z.hi && L.c > z.hi + buf) { ev.push({ type: 'breakUp', tf, z, side: 'مقاومت' }); continue; }
+        if (L.pc >= z.lo && L.c < z.lo - buf) { ev.push({ type: 'breakDown', tf, z, side: 'حمایت' }); continue; }
+      }
       const inside = ctx.lo <= z.hi && ctx.hi >= z.lo;
       let side = z.center > ctx.price ? 'مقاومت' : 'حمایت';
       if (inside) side = ctx.prevPrice < z.lo ? 'مقاومت' : ctx.prevPrice > z.hi ? 'حمایت' : 'ناحیه';
       const dist = ctx.price > z.hi ? ctx.price - z.hi : ctx.price < z.lo ? z.lo - ctx.price : 0;
       if (inside) ev.push({ type: 'touch', tf, z, side });
       else if (dist <= near) ev.push({ type: 'approach', tf, z, side });
-      const L = ctx.lastTF[tf];
-      if (L) {
-        if (L.pc <= z.hi && L.c > z.hi + buf) ev.push({ type: 'breakUp', tf, z, side: 'مقاومت' });
-        if (L.pc >= z.lo && L.c < z.lo - buf) ev.push({ type: 'breakDown', tf, z, side: 'حمایت' });
-      }
     }
   }
   return ev;
@@ -174,17 +174,21 @@ export function pickNew(events, state, now, cfg = CONFIG) {
 }
 
 // ===== پیام‌ها =====
+export function timeTag(ms) {
+  const hm = tz => new Date(ms).toLocaleTimeString('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hour12: false });
+  return `${hm('UTC')} UTC (${hm('Asia/Tehran')} ایران)`;
+}
 export const fmtP = p => p < 10 ? p.toFixed(5) : p < 1000 ? p.toFixed(3) : p.toFixed(2);
 const TXT = { approach: 'نزدیک شدن به', touch: 'برخورد با', breakUp: 'شکست رو به بالای', breakDown: 'شکست رو به پایین' };
 const FOOT = 'ℹ️ ناحیه‌ها توصیفی‌اند، نه سیگنال خرید و فروش.';
-export function eventMessage(sym, price, evs, zonesByTf, cfg = CONFIG) {
+export function eventMessage(sym, price, evs, zonesByTf, cfg = CONFIG, asOf = Date.now()) {
   const lines = evs.slice(0, cfg.maxEventsPerSymbol).map(e => {
     const cf = confluence(e, zonesByTf, cfg);
     return `• ${TFFA[e.tf]} | ${TXT[e.type]} ${e.side} | ${fmtP(e.z.lo)} تا ${fmtP(e.z.hi)} | ${e.z.touches} برخورد` + (cf.length ? ` | هم‌پوشانی: ${cf.join('، ')}` : '');
   });
-  return `🔔 ${sym.name} (${sym.id}) | قیمت ${fmtP(price)}\n${lines.join('\n')}\n${FOOT}`;
+  return `🔔 ${sym.name} (${sym.id}) | قیمت ${fmtP(price)} | ${timeTag(asOf)}\n${lines.join('\n')}\n${FOOT}`;
 }
-export function reportMessage(sym, price, zonesByTf, cfg = CONFIG) {
+export function reportMessage(sym, price, zonesByTf, cfg = CONFIG, asOf = Date.now()) {
   const rows = [];
   for (const tf of cfg.timeframes) {
     const Z = zonesByTf[tf]; if (!Z) continue;
@@ -193,7 +197,7 @@ export function reportMessage(sym, price, zonesByTf, cfg = CONFIG) {
     const f = z => `${fmtP(z.lo)}–${fmtP(z.hi)} (${z.touches})`;
     rows.push(`${TFFA[tf]}: مقاومت ${up.length ? up.map(f).join(' ، ') : '—'} | حمایت ${dn.length ? dn.map(f).join(' ، ') : '—'}`);
   }
-  return `📊 ${sym.name} (${sym.id}) | قیمت ${fmtP(price)}\n${rows.join('\n')}\n(عدد داخل پرانتز: تعداد برخورد)\n${FOOT}`;
+  return `📊 ${sym.name} (${sym.id}) | قیمت ${fmtP(price)} | ${timeTag(asOf)}\n${rows.join('\n')}\n(عدد داخل پرانتز: تعداد برخورد)\n${FOOT}`;
 }
 
 // ===== اجرا =====
@@ -228,13 +232,13 @@ export async function run({ cfg = CONFIG, fetchFn = globalThis.fetch, send, stat
     if (!base || base.length < 3) continue;
     const L = base[base.length - 1], P = base[base.length - 2];
     const ms = base === cd['15m'] ? TFMS['15m'] : TFMS['1h'];
-    if (report) { messages.push(reportMessage(sym, L.c, zonesByTf, cfg)); continue; }
+    if (report) { messages.push(reportMessage(sym, L.c, zonesByTf, cfg, L.t + ms)); continue; }
     if (now - (L.t + ms) > cfg.staleHours * 3600000) continue;            // بازار بسته است
     const lastTF = {};
     for (const tf of cfg.timeframes) { const c = cd[tf]; if (c && c.length > 1) lastTF[tf] = { c: c[c.length - 1].c, pc: c[c.length - 2].c }; }
     const evs = detect({ price: L.c, prevPrice: P.c, hi: L.h, lo: L.l, zonesByTf, lastTF }, cfg).map(e => ({ ...e, sym: sym.id }));
     const fresh = pickNew(evs, state, now, cfg);
-    if (fresh.length && !first) messages.push(eventMessage(sym, L.c, fresh, zonesByTf, cfg));
+    if (fresh.length && !first) messages.push(eventMessage(sym, L.c, fresh, zonesByTf, cfg, L.t + ms));
   }
   let sent = 0;
   const out = [];
