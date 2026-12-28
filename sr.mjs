@@ -34,7 +34,7 @@ export const CONFIG = {
   minWidthAtr: 0.15,  // حداقل پهنای ناحیه
   cooldownHours: { '15m': 3, '1h': 8, '4h': 24, '1d': 72, '1w': 336 },
   maxEventsPerSymbol: 6,
-  maxMessages: 12,
+  maxMessages:22,
   staleHours: 2,      // اگر آخرین کندل ۱۵ دقیقه‌ای قدیمی‌تر از این باشد (بازار بسته)، اعلامی نمی‌دهیم
 };
 
