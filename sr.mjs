@@ -46,7 +46,7 @@ export const CONFIG = {
 
 const TFMS = { '15m': 900000, '1h': 3600000, '4h': 14400000, '1d': 86400000, '1w': 604800000 };
 const TFFA = { '15m': '۱۵ دقیقه', '1h': '۱ ساعته', '4h': '۴ ساعته', '1d': 'روزانه', '1w': 'هفتگی' };
-const YIV = { '5m': ['5m', '1d'], '15m': ['15m', '60d'], '1h': ['60m', '730d'], '1d': ['1d', '5y'], '1w': ['1wk', '10y'] };
+const YIV = { '5m': ['5m', '1d'], '5m5': ['5m', '5d'], '15m': ['15m', '60d'], '1h': ['60m', '730d'], '1d': ['1d', '5y'], '1w': ['1wk', '10y'] };
 
 // ===== داده =====
 export async function fetchYahoo(sym, tf, fetchFn = globalThis.fetch) {
@@ -75,12 +75,15 @@ function withOffset(cd, src, off) {
   return out;
 }
 async function getSeries(sym, tf, fetchFn, min = 40) {
-  let last = new Error('no source');
+  const errs = [];
   for (const y of [].concat(sym.y)) {
-    try { const cd = await fetchYahoo(y, tf, fetchFn); if (cd.length >= min) return withOffset(cd, y, sym.offset || 0); last = new Error(y + ': too few candles'); }
-    catch (e) { last = new Error(y + ': ' + e.message); }
+    try {
+      const cd = await fetchYahoo(y, tf, fetchFn);
+      if (cd.length >= min) return withOffset(cd, y, sym.offset || 0);
+      errs.push(`${y}: too few candles (${cd.length})`);
+    } catch (e) { errs.push(`${y}: ${e.message}`); }
   }
-  throw last;
+  throw new Error(errs.join(' | '));
 }
 
 export const closedOnly = (cd, ms, now) => cd.filter(x => x.t + ms <= now);
@@ -271,7 +274,12 @@ export async function run({ cfg = CONFIG, fetchFn = globalThis.fetch, send, stat
     const { zonesByTf, lastTF, errs } = await loadSymbol(sym, cfg, fetchFn, now, sleep, cache, !!report);
     errors.push(...errs);
     let live = null;
-    try { live = await getSeries(sym, '5m', fetchFn, 3); } catch (e) { errors.push(`${sym.id} 5m: ${e.message}`); }
+    try { live = await getSeries(sym, '5m', fetchFn, 3); }
+    catch (e1) {
+      if (/too few/.test(e1.message)) {      // شروع جلسه یا وقفه‌ی روزانه: امروز هنوز کندل کافی نیست
+        try { live = await getSeries(sym, '5m5', fetchFn, 3); } catch (e2) { errors.push(`${sym.id} 5m: ${e2.message}`); }
+      } else errors.push(`${sym.id} 5m: ${e1.message}`);
+    }
     await sleep(100);
     let price, prevPrice, hi, lo, asOf;
     let src = null;
