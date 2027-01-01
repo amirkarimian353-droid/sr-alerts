@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 export const CONFIG = {
   symbols: [
     // offset: اختلاف قیمت کارگزارت با Yahoo (قیمت متاتریدر منهای قیمت ربات در یک لحظه). مثلاً offset: 2.4
-    { id: 'XAU', name: 'طلا', y: ['XAUUSD=X', 'GC=F'], offset: 0 },
+    { id: 'XAU', name: 'طلا', y: ['XAUUSD=X', 'GC=F'], td: 'XAU/USD', offset: 0 },   // td: اگر TD_KEY داشته باشی قیمت اسپات از Twelve Data می‌آید
     { id: 'XAG', name: 'نقره', y: ['XAGUSD=X', 'SI=F'] },
     { id: 'XPT', name: 'پلاتین', y: ['PL=F'] },
     { id: 'XPD', name: 'پالادیوم', y: ['PA=F'] },
@@ -46,7 +46,7 @@ export const CONFIG = {
 
 const TFMS = { '15m': 900000, '1h': 3600000, '4h': 14400000, '1d': 86400000, '1w': 604800000 };
 const TFFA = { '15m': '۱۵ دقیقه', '1h': '۱ ساعته', '4h': '۴ ساعته', '1d': 'روزانه', '1w': 'هفتگی' };
-const YIV = { '5m': ['5m', '1d'], '5m5': ['5m', '5d'], '15m': ['15m', '60d'], '1h': ['60m', '730d'], '1d': ['1d', '5y'], '1w': ['1wk', '10y'] };
+const YIV = { '5m': ['5m', '1d'], '5m5': ['5m', '5d'], '15m5': ['15m', '5d'], '15m': ['15m', '60d'], '1h': ['60m', '730d'], '1d': ['1d', '5y'], '1w': ['1wk', '10y'] };
 
 // ===== داده =====
 export async function fetchYahoo(sym, tf, fetchFn = globalThis.fetch) {
@@ -74,14 +74,35 @@ function withOffset(cd, src, off) {
   out.meta = meta; out.src = src;
   return out;
 }
+const NET = { bad: {}, now: 0, tdKey: '' };
+const TDIV = { '5m': ['5min', 8], '5m5': ['5min', 8], '15m5': ['15min', 8], '15m': ['15min', 700], '1h': ['1h', 750], '1d': ['1day', 500], '1w': ['1week', 300] };
+const tdParse = x => Date.parse((x.length === 10 ? x + 'T00:00:00' : x.replace(' ', 'T')) + 'Z');
+export async function fetchTwelve(symbol, tf, fetchFn, key) {
+  const [iv, size] = TDIV[tf];
+  const r = await fetchFn(`https://api.twelvedata.com/time_series?symbol=${symbol}&interval=${iv}&outputsize=${size}&order=DESC&timezone=UTC&apikey=${encodeURIComponent(key)}`);
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  const j = await r.json();
+  if (j.status === 'error') throw new Error(j.message || 'error');
+  const out = (j.values || []).map(x => ({ t: tdParse(x.datetime), o: +x.open, h: +x.high, l: +x.low, c: +x.close })).filter(x => isFinite(x.t) && isFinite(x.c)).reverse();
+  out.meta = null;
+  return out;
+}
 async function getSeries(sym, tf, fetchFn, min = 40) {
+  if (sym.td && NET.tdKey) {   // اسپات از Twelve Data؛ عمداً بدون برگشت به Yahoo تا قیمت اسپات و فیوچرز قاطی نشوند
+    try {
+      const cd = await fetchTwelve(sym.td, tf, fetchFn, NET.tdKey);
+      if (cd.length < min) throw new Error(`too few candles (${cd.length})`);
+      return withOffset(cd, 'TwelveData:' + sym.td, sym.offset || 0);
+    } catch (e) { throw new Error(`TwelveData ${sym.td}: ${e.message}`); }
+  }
   const errs = [];
   for (const y of [].concat(sym.y)) {
+    if (NET.bad[y] && NET.now - NET.bad[y] < 86400000) { errs.push(`${y}: skipped (404 in last 24h)`); continue; }
     try {
       const cd = await fetchYahoo(y, tf, fetchFn);
       if (cd.length >= min) return withOffset(cd, y, sym.offset || 0);
       errs.push(`${y}: too few candles (${cd.length})`);
-    } catch (e) { errs.push(`${y}: ${e.message}`); }
+    } catch (e) { if (/HTTP 404/.test(e.message)) NET.bad[y] = NET.now; errs.push(`${y}: ${e.message}`); }
   }
   throw new Error(errs.join(' | '));
 }
@@ -212,7 +233,7 @@ export function timeTag(ms) {
 export const fmtP = p => p < 10 ? p.toFixed(5) : p < 1000 ? p.toFixed(3) : p.toFixed(2);
 const TXT = { early: 'در حال نزدیک شدن به', approach: 'خیلی نزدیک به', touch: 'برخورد با', breakUp: 'شکست رو به بالای', breakDown: 'شکست رو به پایین' };
 const fmtD = (d, price) => d.toFixed(price < 10 ? 5 : price < 1000 ? 3 : 2);
-export const srcTag = src => src ? `منبع قیمت: ${src}` + (/=F$/.test(src) ? ' (فیوچرز؛ چند دلار با اسپات کارگزار فرق دارد)' : '') : '';
+export const srcTag = src => src ? (/^TwelveData:/.test(src) ? `منبع قیمت: Twelve Data ${src.slice(11)} (اسپات)` : `منبع قیمت: ${src}`) + (/=F$/.test(src) ? ' (فیوچرز؛ چند دلار با اسپات کارگزار فرق دارد)' : '') : '';
 const FOOT = 'ℹ️ ناحیه‌ها توصیفی‌اند، نه سیگنال خرید و فروش.';
 export function eventMessage(sym, price, evs, zonesByTf, cfg = CONFIG, asOf = Date.now(), src = null) {
   const lines = evs.slice(0, cfg.maxEventsPerSymbol).map(e => {
@@ -237,7 +258,8 @@ export function reportMessage(sym, price, zonesByTf, cfg = CONFIG, asOf = Date.n
 // ===== اجرا =====
 async function loadSymbol(sym, cfg, fetchFn, now, sleep, cache, force) {
   const errs = [];
-  const stale = tf => force || !cache[tf] || (cache[tf].off || 0) !== (sym.offset || 0) || now - cache[tf].t >= cfg.cacheMin[tf] * 60000 || Math.floor(now / TFMS[tf]) > Math.floor(cache[tf].t / TFMS[tf]);
+  const prov = sym.td && NET.tdKey ? 'td' : 'y';
+  const stale = tf => force || !cache[tf] || (cache[tf].prov || 'y') !== prov || (cache[tf].off || 0) !== (sym.offset || 0) || now - cache[tf].t >= cfg.cacheMin[tf] * 60000 || Math.floor(now / TFMS[tf]) > Math.floor(cache[tf].t / TFMS[tf]);
   const need = { '15m': stale('15m'), '1h': stale('1h') || stale('4h'), '1d': stale('1d'), '1w': stale('1w') };
   const raw = {};
   for (const k of Object.keys(need)) {
@@ -253,14 +275,15 @@ async function loadSymbol(sym, cfg, fetchFn, now, sleep, cache, force) {
   for (const tf of cfg.timeframes) {
     const c = cd[tf]; if (!c || c.length < 2) continue;
     const z = zonesOf(c, tf, cfg);
-    cache[tf] = { t: now, off: sym.offset || 0, atr: z.atr, zones: z.zones, lastC: c[c.length - 1].c, prevC: c[c.length - 2].c };
+    cache[tf] = { t: now, prov, off: sym.offset || 0, atr: z.atr, zones: z.zones, lastC: c[c.length - 1].c, prevC: c[c.length - 2].c };
   }
   const zonesByTf = {}, lastTF = {};
   for (const tf of cfg.timeframes) if (cache[tf]) { zonesByTf[tf] = { atr: cache[tf].atr, zones: cache[tf].zones }; lastTF[tf] = { c: cache[tf].lastC, pc: cache[tf].prevC }; }
   return { zonesByTf, lastTF, errs };
 }
 
-export async function run({ cfg = CONFIG, fetchFn = globalThis.fetch, send, state = {}, now = Date.now(), report = null, sleep = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
+export async function run({ cfg = CONFIG, fetchFn = globalThis.fetch, send, state = {}, now = Date.now(), report = null, tdKey = '', sleep = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
+  NET.now = now; NET.tdKey = tdKey || ''; NET.bad = state.bad || (state.bad = {});
   const first = !state.initialized, errors = [], messages = [];
   let list = cfg.symbols;
   if (report && report.toLowerCase() !== 'all') {
@@ -273,24 +296,23 @@ export async function run({ cfg = CONFIG, fetchFn = globalThis.fetch, send, stat
     const cache = state.zc[sym.id] || (state.zc[sym.id] = {});
     const { zonesByTf, lastTF, errs } = await loadSymbol(sym, cfg, fetchFn, now, sleep, cache, !!report);
     errors.push(...errs);
-    let live = null;
-    try { live = await getSeries(sym, '5m', fetchFn, 3); }
-    catch (e1) {
-      if (/too few/.test(e1.message)) {      // شروع جلسه یا وقفه‌ی روزانه: امروز هنوز کندل کافی نیست
-        try { live = await getSeries(sym, '5m5', fetchFn, 3); } catch (e2) { errors.push(`${sym.id} 5m: ${e2.message}`); }
-      } else errors.push(`${sym.id} 5m: ${e1.message}`);
+    let live = null, gran = 300000, lerr = '';
+    for (const [k, g] of [['5m', 300000], ['5m5', 300000], ['15m5', 900000]]) {   // بعضی فیوچرزها کندل ۵ دقیقه‌ای ندارند؛ آن‌وقت ۱۵ دقیقه‌ای
+      try { live = await getSeries(sym, k, fetchFn, 3); gran = g; lerr = ''; break; }
+      catch (e) { lerr = e.message; if (/HTTP 429|^TwelveData/.test(e.message)) break; }
     }
+    if (!live && lerr) errors.push(`${sym.id} live: ${lerr}`);
     await sleep(100);
     let price, prevPrice, hi, lo, asOf;
     let src = null;
     if (live) {                                          // قیمت زنده: کندل در حال تشکیل هم حساب می‌شود
-      const n = live.length, Lc = live[n - 1], last3 = live.slice(-3);
+      const n = live.length, Lc = live[n - 1], lastK = live.slice(gran === 300000 ? -3 : -1);
       src = live.src;
       const hasMeta = live.meta && isFinite(live.meta.price) && live.meta.time > 0;
       price = hasMeta ? live.meta.price : Lc.c;
-      hi = Math.max(price, ...last3.map(x => x.h)); lo = Math.min(price, ...last3.map(x => x.l));
-      prevPrice = live[Math.max(0, n - 4)].c;            // حدود ۱۵ دقیقه قبل
-      asOf = hasMeta ? Math.min(now, live.meta.time * 1000) : Math.min(now, Lc.t + 300000);   // زمان خود داده، نه زمان اجرا
+      hi = Math.max(price, ...lastK.map(x => x.h)); lo = Math.min(price, ...lastK.map(x => x.l));
+      prevPrice = live[Math.max(0, gran === 300000 ? n - 4 : n - 2)].c;
+      asOf = hasMeta ? Math.min(now, live.meta.time * 1000) : Math.min(now, Lc.t + gran);   // زمان خود داده، نه زمان اجرا
       if (!report && now - asOf > cfg.staleHours * 3600000) continue;   // بازار بسته است
     } else if (report && cache['15m']) { price = cache['15m'].lastC; asOf = cache['15m'].t; }
     else continue;
@@ -456,7 +478,7 @@ async function main() {
   const file = process.env.STATE_FILE || 'state.json';
   let state = {}; try { state = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* اجرای اول */ }
   const report = (process.env.REPORT || '').trim() || null;
-  const res = await run({ send, state, report });
+  const res = await run({ send, state, report, tdKey: process.env.TD_KEY || '' });
   if (!report) fs.writeFileSync(file, JSON.stringify(state));
   console.log('پیام‌های ارسال‌شده:', res.sent, '| خطاهای داده:', res.errors.length);
   res.errors.slice(0, 10).forEach(e => console.log(' -', e));
